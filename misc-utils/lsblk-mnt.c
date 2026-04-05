@@ -1,4 +1,7 @@
+#include <dirent.h>
+
 #include "c.h"
+#include "fileutils.h"
 #include "pathnames.h"
 #include "xalloc.h"
 #include "nls.h"
@@ -82,6 +85,41 @@ static const char *fs_is_zfs(struct lsblk_device *dev)
 	return NULL;
 }
 
+static bool dev_is_btrfs(struct lsblk_device *dev, struct libmnt_fs *fs)
+{
+	struct lsblk_devprop *prop = NULL;
+	DIR *dir;
+	char path[PATH_MAX];
+	const char *prefix = lsblk->sysroot ? lsblk->sysroot : "";
+	const char *source;
+
+	/* Ensure early that this device contains a Btrfs filesystem */
+	prop = lsblk_device_get_properties(dev);
+	if (prop == NULL ||
+		prop->fstype == NULL ||
+		strcmp(prop->fstype, "btrfs") != 0)
+		return false;
+
+	/* Ensure the mountinfo entry is a Btrfs filesystem */
+	if (strcmp(mnt_fs_get_fstype(fs), "btrfs") != 0)
+		return false;
+
+	/* Get the device the entry *does* identify */
+	source = strrchr(mnt_fs_get_source(fs), '/');
+	source = source ? source + 1 : mnt_fs_get_source(fs);
+
+	/* Test if this device is a member of the mountinfo device's filesystem
+	 * (technically vice versa, but the same principle applies) */
+	snprintf(path, sizeof(path), "%s/sys/fs/btrfs/%s/devices/%s",
+			prefix, prop->uuid, source);
+	dir = opendir(path);
+	if (!dir)
+		return false;
+
+	closedir(dir);
+	return true;
+}
+
 static bool check_filesystem(struct lsblk_device *dev, struct libmnt_fs *fs)
 {
 	dev_t devno;
@@ -105,6 +143,11 @@ static bool check_filesystem(struct lsblk_device *dev, struct libmnt_fs *fs)
 			zfs_label &&
 			strcmp(mnt_fs_get_fstype(fs), "zfs") == 0 &&
 			strcmp(mnt_fs_get_source(fs), zfs_label) == 0
+		) ||
+
+		/* Check if it's a member of a Btrfs filesystem */
+		(
+			dev_is_btrfs(dev, fs)
 		)
 	;
 }
