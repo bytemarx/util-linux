@@ -69,11 +69,50 @@ static void add_filesystem(struct lsblk_device *dev, struct libmnt_fs *fs)
 		dev->is_swap = 1;
 }
 
+static const char *fs_is_zfs(struct lsblk_device *dev)
+{
+	struct lsblk_devprop *prop = NULL;
+
+	prop = lsblk_device_get_properties(dev);
+	if (prop && prop->fstype &&
+		strcmp(prop->fstype, "zfs_member") == 0) {
+		return prop->label;
+	}
+
+	return NULL;
+}
+
+static bool check_filesystem(struct lsblk_device *dev, struct libmnt_fs *fs)
+{
+	dev_t devno;
+	const char *zfs_label;
+
+	assert(dev);
+	assert(fs);
+
+	devno = makedev(dev->maj, dev->min);
+	zfs_label = fs_is_zfs(dev);
+
+	return
+		/* Attach all mountpoints that match devno or device name */
+		(
+			mnt_fs_get_devno(fs) == devno ||
+			mnt_fs_streq_srcpath(fs, dev->filename)
+		) ||
+
+		/* Check if it's part of a ZFS pool */
+		(
+			zfs_label &&
+			strcmp(mnt_fs_get_fstype(fs), "zfs") == 0 &&
+			strcmp(mnt_fs_get_source(fs), zfs_label) == 0
+		)
+	;
+}
+
 struct libmnt_fs **lsblk_device_get_filesystems(struct lsblk_device *dev, size_t *n)
 {
 	struct libmnt_fs *fs;
 	struct libmnt_iter *itr = NULL;
-	dev_t devno;
 
 	assert(dev);
 	assert(dev->filename);
@@ -102,14 +141,9 @@ struct libmnt_fs **lsblk_device_get_filesystems(struct lsblk_device *dev, size_t
 		}
 	}
 
-	devno = makedev(dev->maj, dev->min);
-
-	/* All mountpoint where is used devno or device name
-	 */
 	itr = mnt_new_iter(MNT_ITER_BACKWARD);
 	while (mnt_table_next_fs(mtab, itr, &fs) == 0) {
-		if (mnt_fs_get_devno(fs) != devno &&
-		    !mnt_fs_streq_srcpath(fs, dev->filename))
+		if (!check_filesystem(dev, fs))
 			continue;
 		add_filesystem(dev, fs);
 	}
